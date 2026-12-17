@@ -1,0 +1,34 @@
+# 秘密
+.env
+.env.*
+!.env.example
+.dev.vars
+*.pem
+*.key
+secrets/
+
+# Node・Web
+node_modules/
+dist/
+build/
+.next/
+.wrangler/
+.cache/
+coverage/
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# エディタ・OS
+.vscode/
+Thumbs.db
+desktop.ini
+
+# xmake
+.xmake/
+bin/
