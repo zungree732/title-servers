@@ -32,3 +32,4 @@ desktop.ini
 # xmake
 .xmake/
 bin/
+release/

@@ -1,10 +1,11 @@
 # title-servers
 
-マインクラフト統合版（Windows、[LeviLamina](https://github.com/LiteLDev/LeviLamina) の client 環境）で、外部サーバーにすぐ入れるようにする MOD とリソースパック。
+マインクラフト統合版（Windows、[LeviLamina](https://github.com/LiteLDev/LeviLamina) の client 環境）で、外部サーバーにすぐ入れるようにする MOD。**MOD だけで動きます**（リソースパックも Python の道具も要りません）。
 
 - タイトル画面の「プレイ」の下に **マイサーバー** ボタン（押すとマイサーバーの一覧が開く）
 - Realms・マーケットプレイスのボタンを、左下のプロフィール・メールの下に小さく移す
 - マイサーバーの画面で、一覧の各サーバーの右に **プレイ** ボタン、一覧の下に **＋サーバーを追加**
+- 切断画面の「戻る」でマイサーバーの一覧へ戻る（下の「切断後の『マイサーバーに戻る』」参照）
 
 確かめた環境：Minecraft 26.60（1.26.60.05）、LeviLamina 26.60.14（LeviLauncher）。ほかの版では動かないことがあります。
 
@@ -12,9 +13,11 @@
 
 | 場所 | 中身 |
 |---|---|
-| `src/` | LeviLamina の MOD（C++）。タイトル画面のボタン `button.title_servers_saved` を受け取り、Ore UI の `/play/servers/saved` を開く |
-| `pack/` | リソースパック（タイトル画面の JSON UI `start_screen.json` を書き換える） |
-| `tools/oreui_patch.py` | マイサーバー画面（Ore UI）の JS にボタンを足す道具 |
+| `src/mod/TitleServers.cpp`・`TitleServers.h` | LeviLamina の MOD 本体。タイトル画面のボタン `button.title_servers_saved` を受け取って Ore UI の `/play/servers/saved` を開く。起動時（`load`）に Ore UI の JS を書き換え、画面遷移（`/disconnected`）をログに出す |
+| `src/mod/StartScreen.cpp`・`StartScreen.h` | タイトル画面の JSON UI（`start.main_buttons_panel`・`start.start_screen_content`）を `UIDefRepository::findDef` のフックで書き換える（リソースパックの代わり） |
+| `src/mod/OreUiPatch.cpp`・`OreUiPatch.h` | ゲームの `data\gui\dist\hbui\index-*.js` にマイサーバー画面のボタンと切断画面の変更を当てる（標準ライブラリだけで動く） |
+| `src/mod/ReturnRoute.cpp`・`ReturnRoute.h` | タイトル作成後の router 切り替え回数（3回以上で転送とみなす）とタイトル作成の時刻から、抜けた後にゲームが開く「プレイ」画面をマイサーバーの一覧（`/play/servers/saved`）に替えるかの判定（標準ライブラリだけ） |
+| `src/mod/MemoryOperators.cpp` | LeviLamina のメモリ割り当てを使うための定義 |
 
 ## 作り方（MOD）
 
@@ -29,20 +32,37 @@ xmake
 
 ## 入れ方
 
-1. **MOD**：`bin/title-servers/` をインスタンスの `mods/` に写す（例 `%LOCALAPPDATA%\LeviLauncher\Instances\<版>\mods\title-servers\`）。ゲームを閉じてから写す。
-2. **パック**：`pack/` をリソースパックとして入れ、グローバルリソースで有効にする。
-3. **マイサーバー画面**：ゲームを閉じて
-   ```
-   py -X utf8 tools/oreui_patch.py apply <インスタンスのフォルダ>
-   ```
-   元のファイルは `index-*.js.orig-title-servers` に残り、`revert` で戻せます。`check` で状態を見られます。ゲームの JS の中の名前を目印にしているので、ゲームの版が違うと `NOT FOUND` と出て何も書き換えません。
+1. ゲームを閉じる。
+2. **LeviLauncher で入れる**：[リリース](https://github.com/zungree732/title-servers/releases)の `title-servers-<版>.mcmod` を、LeviLauncher の MOD の画面で取り込む。
+   **手で入れる**：リリースの zip の中の `title-servers` フォルダ（自分で作ったときは `bin/title-servers/`）をインスタンスの `mods/` に写す（例 `%LOCALAPPDATA%\LeviLauncher\Instances\<版>\mods\title-servers\`）。
+3. ゲームを起動すると、MOD の読み込み時（`load`）に `<exe のあるフォルダ>\data\gui\dist\hbui\index-*.js` が自動で書き換えられる（人手で道具を動かす必要はない）。元のファイルは同じフォルダの `index-*.js.orig-title-servers` に残る。
+   - ゲームの JS の中の名前を目印にしているので、対応していない版では `AnchorsMissing` としてログに出し、JS は書き換えない（タイトル画面のボタンなど、ほかの機能は動く）。
+   - 書き換えは同じフォルダの一時ファイルに書いてから `rename` で差し替えるので、途中で失敗しても本物の JS を壊さない。
 
-外すとき：`mods/title-servers` を消す・グローバルリソースからパックを外す・`oreui_patch.py revert`。
+### 0.1.0 から上げる人へ
+
+- **Title Servers のリソースパックは外す**（残っていても壊れないが、パックの方が使われる）。グローバルリソースから Title Servers のパックを外してゲームを起動し直す。
+  - なお、パックが残っていてタイトル画面に `title_servers_` がある間は、MOD 側はタイトル画面の JSON UI を書き換えずに元のまま返す。
+- 0.1.0 の道具で当てた `index-*.js` の書き換えや控え（`index-*.js.orig-title-servers`）はそのままでよい。MOD が既存の控えを元に新しい差し替えを当て直す。
+
+## 切断後の「マイサーバーに戻る」
+
+- 標準の切断・サーバーからの切断・バージョンの違いの画面では、「戻る」ボタン（中央のボタンは文字が **「マイサーバーに戻る」** になる）はタイトル画面ではなく **マイサーバーの一覧（`/play/servers/saved`）** に戻る。
+- 画面右下の B ボタンの操作ガイドは表示の文字（`backToMenu`）は元のままだが、押すと同じくマイサーバーの一覧に戻る。
+- Realms からの切断だけは、今まで通り前の画面に戻る。
+- **転送で移った先のサーバーから自分で抜けたとき**も、ゲームが開く「プレイ」画面（`/play/all` など）の代わりに **マイサーバーの一覧** に戻る。転送なしで入ったサーバーから抜けたときはゲームの動きのまま（入る前の画面に戻る）。
+
+## 外し方
+
+1. ゲームを閉じる。
+2. **`mods/title-servers` を消し、`data\gui\dist\hbui\index-*.js.orig-title-servers` を元の名前に戻す**（インスタンスのフォルダ内で、控えの名前から `.orig-title-servers` を取って `index-*.js` に戻す）。
+3. リソースパックが残っていれば、グローバルリソースからも Title Servers のパックを外す。
 
 ## しくみのメモ
 
 - LeviLamina は自分のメモリ割り当てを使わない MOD を読み込まない（`src/mod/MemoryOperators.cpp`）。
-- タイトル画面は MOD の有効化より前に作られるので、フックは load で入れ、画面が開くたびにも登録する。
+- タイトル画面は MOD の有効化より前に作られることがあるので、フックは `load` で入れ、ボタンの受け口はタイトル画面のコントローラーの `onCreation` と `onOpen` でも登録を確保する。
+- タイトル画面のレイアウト変更は `UIDefRepository::$findDef` のフックで `Json::Value` の写しを書き換えて返す（写しはキャッシュして解放せず、参照が無効にならないようにしている）。
 - Ore UI の Router は `ClientInstance::getCurrentUIRouter` のフックで受け取る（ヘッダーのメンバーの位置は 26.60 の実物とずれていて、読むと落ちた）。
 
 ## ライセンス

@@ -1,7 +1,12 @@
 #include "mod/TitleServers.h"
 
+#include <filesystem>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_set>
+
+#include <windows.h>
 
 #include "ll/api/memory/Hook.h"
 #include "ll/api/mod/RegisterHelper.h"
@@ -9,19 +14,22 @@
 #include "mc/client/game/ClientInstance.h"
 #include "mc/client/gui/ViewRequest.h"
 #include "mc/client/gui/oreui/routing/Router.h"
+#include "mc/client/gui/screens/SceneFactory.h"
 #include "mc/client/gui/screens/controllers/StartMenuScreenController.h"
+
+#include "mod/OreUiPatch.h"
+#include "mod/ReturnRoute.h"
+#include "mod/StartScreen.h"
 
 namespace title_servers {
 
 namespace {
 
-// Button names used by the resource pack (pack/ui/start_screen.json).
+// Button name added to the start screen by StartScreen.cpp.
 constexpr char const* kSavedButton = "button.title_servers_saved";
-constexpr char const* kAddButton   = "button.title_servers_add";
 
-// Ore UI routes (data/gui/dist/hbui/routes.json).
+// Ore UI route (data/gui/dist/hbui/routes.json).
 constexpr char const* kSavedRoute = "/play/servers/saved";
-constexpr char const* kAddRoute   = "/play/servers/add";
 
 // The Ore UI router, remembered when the game itself asks the client
 // instance for it. Reading it through member offsets of the screen model
@@ -57,8 +65,84 @@ std::unordered_set<StartMenuScreenController const*> gRegistered;
 void ensureRegistered(StartMenuScreenController& self, char const* when) {
     if (!gRegistered.insert(&self).second) return;
     registerButton(self, kSavedButton, kSavedRoute);
-    registerButton(self, kAddButton, kAddRoute);
-    TitleServers::getInstance().getSelf().getLogger().info("title screen buttons registered ({})", when);
+    TitleServers::getInstance().getSelf().getLogger().info("title screen button registered ({})", when);
+}
+
+char const* patchResultName(PatchResult result) {
+    switch (result) {
+        case PatchResult::Applied:
+            return "Applied";
+        case PatchResult::UpToDate:
+            return "UpToDate";
+        case PatchResult::NoBundle:
+            return "NoBundle";
+        case PatchResult::AnchorsMissing:
+            return "AnchorsMissing";
+        case PatchResult::NoBackup:
+            return "NoBackup";
+        case PatchResult::IoError:
+            return "IoError";
+    }
+    return "Unknown";
+}
+
+// Rewrites <exe folder>/data/gui/dist/hbui/index-*.js. Failure is only logged;
+// load() still succeeds so the other features keep working.
+void patchOreUiBundle() {
+    auto& logger = TitleServers::getInstance().getSelf().getLogger();
+    std::wstring buffer(32768, L'\0');
+    DWORD const  len = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (len == 0 || len >= buffer.size()) {
+        logger.warn("Ore UI bundle: GetModuleFileNameW failed ({})", GetLastError());
+        return;
+    }
+    buffer.resize(len);
+    std::filesystem::path const hbui =
+        std::filesystem::path(buffer).parent_path() / "data" / "gui" / "dist" / "hbui";
+
+    std::string detail;
+    PatchResult const result = patchHbui(hbui, detail);
+    if (result == PatchResult::Applied || result == PatchResult::UpToDate) {
+        logger.info("Ore UI bundle {}: {}", patchResultName(result), detail);
+    } else {
+        logger.warn("Ore UI bundle {}: {}", patchResultName(result), detail);
+    }
+}
+
+// Redirects the Play screen the game opens after leaving a transferred-to server.
+ReturnRoute gReturnRoute;
+
+// Shared by _pushRoute and replaceRoute; returns true to replace with My Servers.
+bool handleRouterRoute(std::string const& route, char const* label) {
+    auto&             logger  = TitleServers::getInstance().getSelf().getLogger();
+    std::string const path    = route.substr(0, route.find_first_of("?#"));
+    if (route.starts_with("/disconnected")) {
+        // Never log past '?': it can carry server addresses.
+        logger.info("route {}", route.substr(0, route.find('?')));
+    }
+    if (gReturnRoute.active()) {
+        logger.info("{} {}", label, path);
+    }
+    if (gReturnRoute.shouldRedirect(route, ReturnRoute::Clock::now())) {
+        logger.info("{} {} -> {}", label, path, kSavedRoute);
+        return true;
+    }
+    return false;
+}
+
+// Separates an optional scheme://host prefix from the path part (without query or fragment).
+std::string_view pathOnlyOf(std::string_view url, std::string_view& prefixOut) {
+    size_t start = 0;
+    if (size_t const schemeSep = url.find("://"); schemeSep != std::string_view::npos) {
+        size_t const slash = url.find('/', schemeSep + 3);
+        size_t const query = url.find_first_of("?#", schemeSep + 3);
+        if (slash != std::string_view::npos && (query == std::string_view::npos || slash < query)) {
+            start = slash;
+        }
+    }
+    size_t const end = url.find_first_of("?#");
+    prefixOut = url.substr(0, start);
+    return url.substr(start, (end == std::string_view::npos || end < start) ? std::string_view::npos : end - start);
 }
 
 } // namespace
@@ -70,6 +154,11 @@ LL_TYPE_INSTANCE_HOOK(
     &StartMenuScreenController::$onCreation,
     void
 ) {
+    bool const wasActive = gReturnRoute.active();
+    gReturnRoute.onTitleCreated(ReturnRoute::Clock::now());
+    if (wasActive) {
+        TitleServers::getInstance().getSelf().getLogger().info("left a transferred server");
+    }
     origin();
     // A new controller may reuse the address of a freed one.
     gRegistered.erase(this);
@@ -97,9 +186,67 @@ LL_TYPE_INSTANCE_HOOK(
     OreUI::Router& router = origin();
     if (gRouter != &router) {
         gRouter = &router;
-        TitleServers::getInstance().getSelf().getLogger().info("router captured");
+        auto& logger = TitleServers::getInstance().getSelf().getLogger();
+        logger.info("router captured");
+        bool const wasActive = gReturnRoute.active();
+        gReturnRoute.onRouterChanged(ReturnRoute::Clock::now());
+        if (!wasActive && gReturnRoute.active()) {
+            logger.info("transferred to another server");
+        }
     }
     return router;
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    PushRouteHook,
+    ll::memory::HookPriority::Normal,
+    OreUI::Router,
+    &OreUI::Router::_pushRoute,
+    bool,
+    ::std::string const& route,
+    ::OreUI::Router::RouterPushMode mode
+) {
+    if (handleRouterRoute(route, "push")) {
+        return origin(std::string{kSavedRoute}, mode);
+    }
+    return origin(route, mode);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    ReplaceRouteHook,
+    ll::memory::HookPriority::Normal,
+    OreUI::Router,
+    &OreUI::Router::replaceRoute,
+    bool,
+    ::std::string const& route
+) {
+    if (handleRouterRoute(route, "replace")) {
+        return origin(std::string{kSavedRoute});
+    }
+    return origin(route);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    CreateSceneFromUrlHook,
+    ll::memory::HookPriority::Normal,
+    SceneFactory,
+    &SceneFactory::createSceneFromUrl,
+    ::std::shared_ptr<::AbstractScene>,
+    ::std::string const& url,
+    ::OreUI::RouteMode mode
+) {
+    auto& logger = TitleServers::getInstance().getSelf().getLogger();
+    std::string const shown = url.substr(0, url.find_first_of("?#"));
+    if (gReturnRoute.active()) {
+        logger.info("scene {}", shown);
+    }
+    std::string_view prefix;
+    std::string_view const path = pathOnlyOf(url, prefix);
+    if (gReturnRoute.shouldRedirect(path, ReturnRoute::Clock::now())) {
+        logger.info("scene {} -> {}", shown, kSavedRoute);
+        return origin(std::string{prefix} + kSavedRoute, mode);
+    }
+    return origin(url, mode);
 }
 
 TitleServers& TitleServers::getInstance() {
@@ -108,9 +255,14 @@ TitleServers& TitleServers::getInstance() {
 }
 
 bool TitleServers::load() {
+    patchOreUiBundle();
+    installStartScreenHook();
     StartMenuOnCreationHook::hook();
     StartMenuOnOpenHook::hook();
     CurrentRouterHook::hook();
+    PushRouteHook::hook();
+    ReplaceRouteHook::hook();
+    CreateSceneFromUrlHook::hook();
     getSelf().getLogger().info("hooks installed");
     return true;
 }
