@@ -19,11 +19,12 @@ struct Patch {
 
 // First three entries: same as COMPONENTS and PATCHES in oreui_patch.py, plus
 // titleServersBack at the end of COMPONENTS. Remaining entries change the
-// disconnect screens' Back action to go to /play/servers/saved.
+// disconnect screens' Back action to tell the mod (/title-servers/back) and
+// close the screen; the mod opens My Servers if the title screen is below.
 constexpr Patch kPatches[] = {
     {
         R"JS(function Zde(){const{t:e}=zu("MyServersRoute"))JS",
-        R"JS(/*title-servers*/function TitleServersAdd(){const e=_(),{t:a}=zu("ServersTabV2"),o=(0,t.useCallback)(()=>{e.push("/play/servers/add")},[e]);return t.createElement(Cg,{Icon:HL.Plus,inputLegend:a(".addServer"),onClick:o},a(".addServer"))}function TitleServersRowPlay({id:e}){const{t:n}=zu("MyServersRoute.details"),a=k(()=>kD.External,[],[e]),r=k(()=>!1,[],[e]),{joinExperienceCallback:l,joinExperienceHandlerComponent:o}=Soe({serverId:e,serverType:a,isSupportedForPartyTravel:r});return t.createElement(t.Fragment,null,t.createElement("div",{style:{width:"8rem",flexShrink:0,display:"flex",flexDirection:"row",justifyContent:"flex-end"}},t.createElement("div",{style:{width:"11rem",flexShrink:0,transform:"scale(0.7)",transformOrigin:"right center"}},t.createElement(Cg,{inputLegend:n(".play"),variant:"hero",onClick:l},n(".play")))),o)}function titleServersBack(e){return()=>{e.replace("/play/servers/saved")}}function Zde(){const{t:e}=zu("MyServersRoute"))JS"
+        R"JS(/*title-servers*/function TitleServersAdd(){const e=_(),{t:a}=zu("ServersTabV2"),o=(0,t.useCallback)(()=>{e.push("/play/servers/add")},[e]);return t.createElement(Cg,{Icon:HL.Plus,inputLegend:a(".addServer"),onClick:o},a(".addServer"))}function TitleServersRowPlay({id:e}){const{t:n}=zu("MyServersRoute.details"),a=k(()=>kD.External,[],[e]),r=k(()=>!1,[],[e]),{joinExperienceCallback:l,joinExperienceHandlerComponent:o}=Soe({serverId:e,serverType:a,isSupportedForPartyTravel:r});return t.createElement(t.Fragment,null,t.createElement("div",{style:{width:"8rem",flexShrink:0,display:"flex",flexDirection:"row",justifyContent:"flex-end"}},t.createElement("div",{style:{width:"11rem",flexShrink:0,transform:"scale(0.7)",transformOrigin:"right center"}},t.createElement(Cg,{inputLegend:n(".play"),variant:"hero",onClick:l},n(".play")))),o)}function titleServersBack(e){return()=>{e.replace("/title-servers/back");e.goBack()}}function Zde(){const{t:e}=zu("MyServersRoute"))JS"
     },
     {
         R"JS(t.createElement(Kde,{loading:r,onSelectServer:o}))JS",

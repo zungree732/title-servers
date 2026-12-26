@@ -17,6 +17,7 @@
 #include "mc/client/gui/screens/SceneFactory.h"
 #include "mc/client/gui/screens/controllers/StartMenuScreenController.h"
 
+#include "mod/BackToSaved.h"
 #include "mod/OreUiPatch.h"
 #include "mod/ReturnRoute.h"
 #include "mod/StartScreen.h"
@@ -30,6 +31,9 @@ constexpr char const* kSavedButton = "button.title_servers_saved";
 
 // Ore UI route (data/gui/dist/hbui/routes.json).
 constexpr char const* kSavedRoute = "/play/servers/saved";
+
+// Ore UI route the disconnect screen's Back button asks for (OreUiPatch.cpp).
+constexpr char const* kBackRoute = "/title-servers/back";
 
 // The Ore UI router, remembered when the game itself asks the client
 // instance for it. Reading it through member offsets of the screen model
@@ -47,12 +51,22 @@ void openRoute(std::string const& route) {
     logger.info("open {} -> {}", route, ok ? "ok" : "refused");
 }
 
+// Opens My Servers after the disconnect screen went back to the title screen.
+BackToSaved gBackToSaved;
+
+// Another screen was opened on top of the current title screen. When a server
+// disconnects us, the game itself reopens the screen we joined from (usually
+// My Servers) below the disconnect screen, so closing that one is enough.
+// Opening My Servers a second time on top of it left the next join stuck.
+bool gScreenUnderneath = false;
+
 void registerButton(StartMenuScreenController& self, char const* name, char const* route) {
     std::string const routeStr{route};
     // registerButtonPressedHandler is an inline helper in ScreenController
     // that forwards to the exported registerButtonEventHandler.
     self.registerButtonPressedHandler(self._getNameId(name), [routeStr](UIPropertyBag*) {
         TitleServers::getInstance().getSelf().getLogger().info("pressed {}", routeStr);
+        gBackToSaved.cancel();
         openRoute(routeStr);
         return ui::ViewRequest::Refresh;
     });
@@ -154,6 +168,7 @@ LL_TYPE_INSTANCE_HOOK(
     &StartMenuScreenController::$onCreation,
     void
 ) {
+    gScreenUnderneath    = false;
     bool const wasActive = gReturnRoute.active();
     gReturnRoute.onTitleCreated(ReturnRoute::Clock::now());
     if (wasActive) {
@@ -206,6 +221,11 @@ LL_TYPE_INSTANCE_HOOK(
     ::std::string const& route,
     ::OreUI::Router::RouterPushMode mode
 ) {
+    if (!route.starts_with("/main-menu") && !route.starts_with("/disconnected")) {
+        gScreenUnderneath = true;
+        // Do not pull the user out of a screen they went to first.
+        gBackToSaved.cancel();
+    }
     if (handleRouterRoute(route, "push")) {
         return origin(std::string{kSavedRoute}, mode);
     }
@@ -220,10 +240,32 @@ LL_TYPE_INSTANCE_HOOK(
     bool,
     ::std::string const& route
 ) {
+    if (route == kBackRoute) {
+        TitleServers::getInstance().getSelf().getLogger().info(
+            "back from the disconnect screen{}",
+            gScreenUnderneath ? " (to the screen below)" : ""
+        );
+        if (!gScreenUnderneath) gBackToSaved.request(BackToSaved::Clock::now());
+        return false;
+    }
     if (handleRouterRoute(route, "replace")) {
         return origin(std::string{kSavedRoute});
     }
     return origin(route);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    StartMenuTickHook,
+    ll::memory::HookPriority::Normal,
+    StartMenuScreenController,
+    &StartMenuScreenController::$tick,
+    ::ui::DirtyFlag
+) {
+    ::ui::DirtyFlag const result = origin();
+    if (gBackToSaved.onTitleTick(BackToSaved::Clock::now())) {
+        openRoute(kSavedRoute);
+    }
+    return result;
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -262,6 +304,7 @@ bool TitleServers::load() {
     CurrentRouterHook::hook();
     PushRouteHook::hook();
     ReplaceRouteHook::hook();
+    StartMenuTickHook::hook();
     CreateSceneFromUrlHook::hook();
     getSelf().getLogger().info("hooks installed");
     return true;
